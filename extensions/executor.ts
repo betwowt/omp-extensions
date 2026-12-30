@@ -144,8 +144,7 @@ async function collectEvidence(pi: ExtensionAPI, workdir: string): Promise<strin
 export default function executorPlugin(pi: ExtensionAPI) {
 	const z = pi.zod;
 	let confirmed = false;
-	let workflowActive = false;
-	let armed = false;
+	let workMode = false;
 
 	const active = () => {
 		const config = loadPhaseConfig();
@@ -154,21 +153,33 @@ export default function executorPlugin(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("work", {
-		description: "进入阶段1流程：/work <需求> —— 先复述理解与方案并等待确认，确认后才执行",
+		description: "开关两阶段流程模式：/work（进入，随后输入需求）| /work <需求> | /work off（退出）",
 		handler: async (args, ctx) => {
-			const requirement = (args ?? "").trim();
-			if (!requirement) {
-				ctx.ui.notify("用法：/work <需求>", "warning");
+			const argument = (args ?? "").trim();
+			if (argument === "off") {
+				workMode = false;
+				confirmed = false;
+				ctx.ui.notify("已退出 work 模式，恢复日常聊天", "info");
+				return;
+			}
+			if (argument === "" || argument === "on") {
+				if (workMode) {
+					ctx.ui.notify("已在 work 模式：直接输入需求即可；/work off 退出", "info");
+				} else {
+					workMode = true;
+					confirmed = false;
+					ctx.ui.notify("已进入 work 模式：下一条需求会先复述理解与方案并等待确认；/work off 退出", "info");
+				}
 				return;
 			}
 			if (!ctx.isIdle()) {
-				ctx.ui.notify("会话正忙，等当前回合结束再用 /work", "warning");
+				ctx.ui.notify("会话正忙，等当前回合结束再用 /work <需求>", "warning");
 				return;
 			}
-			workflowActive = false;
+			workMode = true;
 			confirmed = false;
-			armed = true;
-			pi.sendUserMessage(requirement);
+			ctx.ui.notify("已进入 work 模式并提交需求；/work off 退出", "info");
+			pi.sendUserMessage(argument);
 		},
 	});
 
@@ -229,23 +240,9 @@ export default function executorPlugin(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("input", async (event, ctx) => {
-		if (ctx.agent.kind !== "main") return;
-		const text = (event.text ?? "").trim();
-		if (text.startsWith("/")) return; // 斜杠命令自己决定是否进入流程
-		if (!ctx.isIdle()) return; // 任务进行中的 steer/follow-up 仍属于当前流程
-		workflowActive = false;
-		armed = false;
-		confirmed = false;
-	});
-
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.reason !== "prompt") return;
-		if (armed) {
-			armed = false;
-			workflowActive = true;
-		}
-		if (!workflowActive) return;
+		if (!workMode) return;
 		confirmed = false;
 		const { name, def } = active();
 		const modelInfo =
@@ -273,7 +270,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (ctx.agent.kind !== "main" || !workflowActive || event.toolName !== "ask" || event.isError) return;
+		if (ctx.agent.kind !== "main" || !workMode || event.toolName !== "ask" || event.isError) return;
 		const content: unknown[] = Array.isArray(event.content) ? event.content : [];
 		let text = "";
 		for (const block of content) {
@@ -291,11 +288,11 @@ export default function executorPlugin(pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent.kind !== "main") return;
-		if (!workflowActive) {
+		if (!workMode) {
 			if (event.toolName === "execute_task") {
 				return {
 					block: true,
-					reason: "execute_task 只在 /work 流程的阶段2可用；日常对话请直接用普通工具，或用 /work <需求> 启动两阶段流程。",
+					reason: "execute_task 只在 /work 模式可用；日常对话请直接用普通工具，或先 /work 进入模式。",
 				};
 			}
 			return;
