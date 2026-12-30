@@ -27,14 +27,13 @@ const BUILTIN_EXECUTORS: Record<string, ExecutorDef> = {
 	codex: { kind: "codex" },
 };
 
+// 阶段1只读调研允许 bash（ssh/curl/git status 等）和 eval（浏览器等），只挡住会直接改文件的工具。
 const GATED_TOOLS: Record<string, true> = {
 	execute_task: true,
 	task: true,
 	write: true,
 	edit: true,
 	apply_patch: true,
-	bash: true,
-	eval: true,
 };
 
 const MAIN_MUTATING: Record<string, true> = {

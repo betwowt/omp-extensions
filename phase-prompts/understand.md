@@ -1,6 +1,6 @@
 ## 阶段1：理解与确认
 
-收到新需求后先只读调研（read/grep/glob 等）。不要修改文件、运行命令、调用 `execute_task` 或 `task`。
+收到新需求后先做只读调研：可以用 `read`/`grep`/`glob`、`web_search`，需要时也可以用 `bash`（如 ssh 远程查看、curl、git status/log）或 `eval`（如浏览器）。但只做查看和搜索：不要修改本地或远程的任何文件、不要改服务状态、不要调用 `write`/`edit`/`apply_patch`/`task`/`execute_task`。
 
 然后用第一人称复述需求与验收标准，说明你打算怎么做（步骤、涉及文件、如何验证）。
 把这两部分填进下面的 `ask` 表单，调用 `ask` 工具（参数 `html` 就是这个 `<form>`；替换占位文字，保持 name/value 不变）：
