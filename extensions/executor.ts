@@ -5,8 +5,11 @@ import { join } from "node:path";
 
 type ExecutorDef =
 	| { kind: "omp"; agent?: string }
-	| { kind: "codex"; model?: string; profile?: string }
+	| { kind: "codex"; model?: string; profile?: string; sandbox?: string; windowsSandbox?: string }
 	| { kind: "cli"; cmd: string[]; model?: string };
+
+// 非交互 codex exec 在 Windows 上用 elevated 沙箱会卡在 codex-windows-sandbox-setup（需提权/UAC）；默认改用 unelevated。
+const DEFAULT_WINDOWS_SANDBOX = "unelevated";
 
 interface PhaseConfig {
 	executor: string;
@@ -69,7 +72,11 @@ function savePhaseConfig(config: PhaseConfig): void {
 
 function describeExecutor(name: string, def: ExecutorDef): string {
 	if (def.kind === "omp") return `${name}: omp（agent ${def.agent ?? "executor"}，模型 @execute）`;
-	if (def.kind === "codex") return `${name}: codex（${def.profile ? `profile:${def.profile}` : (def.model ?? "codex 默认模型")}）`;
+	if (def.kind === "codex") {
+		const sb = def.sandbox ?? "workspace-write";
+		const ws = def.windowsSandbox ?? DEFAULT_WINDOWS_SANDBOX;
+		return `${name}: codex（${def.profile ? `profile:${def.profile}` : (def.model ?? "codex 默认模型")}，sandbox ${sb}/${ws}）`;
+	}
 	return `${name}: cli（${def.model ?? "未设 model"}）：${def.cmd.join(" ")}`;
 }
 
@@ -227,9 +234,10 @@ export default function executorPlugin(pi: ExtensionAPI) {
 				return;
 			}
 			if (def.kind === "codex") {
-				if (arg === "default") config.executors[name] = { kind: "codex" };
-				else if (arg.startsWith("profile:")) config.executors[name] = { kind: "codex", profile: arg.slice(8).trim() };
-				else config.executors[name] = { kind: "codex", model: arg };
+				const { model: _model, profile: _profile, ...rest } = def;
+				if (arg === "default") config.executors[name] = rest;
+				else if (arg.startsWith("profile:")) config.executors[name] = { ...rest, profile: arg.slice(8).trim() };
+				else config.executors[name] = { ...rest, model: arg };
 			} else if (arg === "default") {
 				config.executors[name] = { kind: "cli", cmd: def.cmd };
 			} else {
@@ -249,9 +257,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 			def.kind === "omp"
 				? `agent ${def.agent ?? "executor"}，模型 @execute`
 				: def.kind === "codex"
-					? def.profile
-						? `profile:${def.profile}`
-						: (def.model ?? "codex 默认模型")
+					? `${def.profile ? `profile:${def.profile}` : (def.model ?? "codex 默认模型")}，sandbox ${def.sandbox ?? "workspace-write"}/${def.windowsSandbox ?? DEFAULT_WINDOWS_SANDBOX}`
 					: (def.model ?? "未设 model");
 		const how =
 			def.kind === "omp"
@@ -350,10 +356,14 @@ export default function executorPlugin(pi: ExtensionAPI) {
 			const workdir = params.cwd ?? ctx.cwd;
 			let argv: string[];
 			if (def.kind === "codex") {
+				const sandbox = params.sandbox ?? def.sandbox ?? "workspace-write";
 				argv = ["codex", "exec", "--skip-git-repo-check", "--color", "never"];
 				if (def.profile) argv.push("-p", def.profile);
 				if (def.model) argv.push("-m", def.model);
-				argv.push("-C", workdir, "-s", params.sandbox ?? "workspace-write", "--", params.task);
+				if (process.platform === "win32") {
+					argv.push("-c", `windows.sandbox="${def.windowsSandbox ?? DEFAULT_WINDOWS_SANDBOX}"`);
+				}
+				argv.push("-C", workdir, "-s", sandbox, "--", params.task);
 			} else {
 				if (!Array.isArray(def.cmd) || def.cmd.length === 0 || !def.cmd[0]) {
 					throw new Error(`执行器 "${name}" 的 cmd 未配置`);
