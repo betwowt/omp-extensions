@@ -154,15 +154,31 @@ function parseAskAnswers(text: string): Record<string, unknown> | undefined {
 	return undefined;
 }
 
-async function collectEvidence(pi: ExtensionAPI, workdir: string): Promise<string> {
+// 执行前记录 HEAD，执行后收集新提交与未提交改动；非 git 仓库返回 undefined。
+async function readGitHead(pi: ExtensionAPI, workdir: string): Promise<string | undefined> {
 	const inside = await pi.exec("git", ["-C", workdir, "rev-parse", "--is-inside-work-tree"]);
-	if (inside.code !== 0 || inside.stdout.trim() !== "true") return "";
+	if (inside.code !== 0 || inside.stdout.trim() !== "true") return undefined;
+	const head = await pi.exec("git", ["-C", workdir, "rev-parse", "--verify", "HEAD"]);
+	return head.code === 0 ? head.stdout.trim() : "";
+}
+
+async function collectEvidence(pi: ExtensionAPI, workdir: string, baseHead: string): Promise<string> {
+	if (baseHead === "" && (await pi.exec("git", ["-C", workdir, "rev-parse", "--is-inside-work-tree"])).stdout.trim() !== "true") {
+		return "";
+	}
+
+	const parts: string[] = ["## Evidence (collected by omp)"];
+	const head = await pi.exec("git", ["-C", workdir, "rev-parse", "--verify", "HEAD"]);
+	const headSha = head.code === 0 ? head.stdout.trim() : "";
+	if (headSha && headSha !== baseHead) {
+		const range = baseHead ? `${baseHead}..HEAD` : "-n 1";
+		const log = await pi.exec("git", ["-C", workdir, "log", "--no-color", "--format=%h %s", "--stat", range]);
+		if (log.stdout.trim()) parts.push(`### git commits\n${log.stdout.trim()}`);
+	}
 
 	const status = await pi.exec("git", ["-C", workdir, "status", "--short"]);
 	const stat = await pi.exec("git", ["-C", workdir, "diff", "--no-color", "--stat"]);
 	const patch = await pi.exec("git", ["-C", workdir, "diff", "--no-color"]);
-
-	const parts: string[] = ["## Evidence (collected by omp)"];
 	if (status.stdout.trim()) parts.push(`### git status\n${status.stdout.trim()}`);
 	if (stat.stdout.trim()) parts.push(`### git diff --stat\n${stat.stdout.trim()}`);
 	const diff = patch.stdout.trim();
@@ -171,7 +187,7 @@ async function collectEvidence(pi: ExtensionAPI, workdir: string): Promise<strin
 			diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n… (truncated, ${diff.length} chars total)` : diff;
 		parts.push(`### git diff\n${clipped}`);
 	}
-	if (parts.length === 1) parts.push("git status 与 git diff 为空：执行者没有留下未提交改动。");
+	if (parts.length === 1) parts.push("git 无新提交、无未提交改动：执行者没有留下任何文件改动。");
 	return `\n\n${parts.join("\n\n")}`;
 }
 
@@ -368,7 +384,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 		label: "Execute Task",
 		description:
 			"Run the stage-2 external executor configured in ~/.omp/agent/phase-models.json (codex or a CLI command) on a complete, self-contained task. " +
-			"Put acceptance/verification commands in the task; the result appends omp-collected git status/diff evidence.",
+			"Put acceptance/verification commands in the task; the result appends omp-collected git commits/status/diff evidence.",
 		parameters: z.object({
 			task: z.string().describe("Complete, self-contained task for the executor"),
 			sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional(),
@@ -400,6 +416,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 					a.replaceAll("{task}", params.task).replaceAll("{model}", model).replaceAll("{cwd}", workdir),
 				);
 			}
+			const baseHead = await readGitHead(pi, workdir);
 			const pending = startWithFilteredPath(
 				() => pi.exec(argv[0], argv.slice(1), { signal, cwd: workdir }),
 				def.kind === "codex" && process.platform === "win32",
@@ -411,7 +428,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 				throw new Error(`${name} exited with code ${result.code}\n${detail}`);
 			}
 			const base = result.stdout.trim() || result.stderr.trim() || `(${name} produced no output)`;
-			const evidence = await collectEvidence(pi, workdir);
+			const evidence = baseHead === undefined ? "" : await collectEvidence(pi, workdir, baseHead);
 			const modelLabel =
 				def.kind === "codex" ? (def.profile ? `profile:${def.profile}` : (def.model ?? "codex-default")) : (def.model ?? "n/a");
 			return {
