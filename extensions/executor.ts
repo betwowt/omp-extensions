@@ -70,6 +70,34 @@ function savePhaseConfig(config: PhaseConfig): void {
 	writeFileSync(CONFIG_PATH, `${JSON.stringify(root, null, 2)}\n`);
 }
 
+interface ExecResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+	killed: boolean;
+}
+
+// WindowsApps 里是商店应用的执行别名，提权/受限令牌的 sandbox 用户无法 CreateProcess 这些别名（pwsh）。
+// 去掉这些 PATH 项，codex 会退回 System32 下的 Windows PowerShell，避免每条命令先失败一次再回退 cmd。
+function stripWindowsAppsEntries(path: string): string {
+	return path
+		.split(";")
+		.filter(entry => !entry.toLowerCase().replaceAll("/", "\\").includes("\\microsoft\\windowsapps"))
+		.join(";");
+}
+
+function startWithFilteredPath(start: () => Promise<ExecResult>, filter: boolean): Promise<ExecResult> {
+	if (!filter || !process.env.PATH) return start();
+	const original = process.env.PATH;
+	try {
+		process.env.PATH = stripWindowsAppsEntries(original);
+		// pi.exec 在返回 Promise 前已同步启动子进程；环境变量在启动时被快照，可立即恢复。
+		return start();
+	} finally {
+		process.env.PATH = original;
+	}
+}
+
 function describeExecutor(name: string, def: ExecutorDef): string {
 	if (def.kind === "omp") return `${name}: omp（agent ${def.agent ?? "executor"}，模型 @execute）`;
 	if (def.kind === "codex") {
@@ -373,7 +401,11 @@ export default function executorPlugin(pi: ExtensionAPI) {
 					a.replaceAll("{task}", params.task).replaceAll("{model}", model).replaceAll("{cwd}", workdir),
 				);
 			}
-			const result = await pi.exec(argv[0], argv.slice(1), { signal, cwd: workdir });
+			const pending = startWithFilteredPath(
+				() => pi.exec(argv[0], argv.slice(1), { signal, cwd: workdir }),
+				def.kind === "codex" && process.platform === "win32",
+			);
+			const result = await pending;
 			if (result.killed) throw new Error(`${name} was cancelled`);
 			if (result.code !== 0) {
 				const detail = (result.stderr || result.stdout || "").slice(-4000);
