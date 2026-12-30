@@ -1,0 +1,18 @@
+# Copy the relevant keys into ~/.omp/agent/config.yml.
+
+# Stage 1 (understand/confirm) uses modelRoles.default.
+# Stage 2 with executor=omp uses modelRoles.execute.
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash:high
+  execute: opencode-go/deepseek-v4.1-flash:high
+
+tools:
+  approval:
+    # Confirmation happens once through the stage-1 ask form; external executor calls are not re-prompted.
+    execute_task: allow
+
+# The ask tool is the stage-1 confirmation UI.
+# Keep timeout at 0: a timed-out form's auto-submitted values are never treated as confirmation.
+ask:
+  enabled: true
+  timeout: 0
