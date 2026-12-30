@@ -144,12 +144,33 @@ async function collectEvidence(pi: ExtensionAPI, workdir: string): Promise<strin
 export default function executorPlugin(pi: ExtensionAPI) {
 	const z = pi.zod;
 	let confirmed = false;
+	let workflowActive = false;
+	let armed = false;
 
 	const active = () => {
 		const config = loadPhaseConfig();
 		const name = config.executor;
 		return { config, name, def: config.executors[name] };
 	};
+
+	pi.registerCommand("work", {
+		description: "进入阶段1流程：/work <需求> —— 先复述理解与方案并等待确认，确认后才执行",
+		handler: async (args, ctx) => {
+			const requirement = (args ?? "").trim();
+			if (!requirement) {
+				ctx.ui.notify("用法：/work <需求>", "warning");
+				return;
+			}
+			if (!ctx.isIdle()) {
+				ctx.ui.notify("会话正忙，等当前回合结束再用 /work", "warning");
+				return;
+			}
+			workflowActive = false;
+			confirmed = false;
+			armed = true;
+			pi.sendUserMessage(requirement);
+		},
+	});
 
 	pi.registerCommand("executor", {
 		description: "查看/切换阶段2执行者：/executor [<name>]",
@@ -208,8 +229,23 @@ export default function executorPlugin(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.on("input", async (event, ctx) => {
+		if (ctx.agent.kind !== "main") return;
+		const text = (event.text ?? "").trim();
+		if (text.startsWith("/")) return; // 斜杠命令自己决定是否进入流程
+		if (!ctx.isIdle()) return; // 任务进行中的 steer/follow-up 仍属于当前流程
+		workflowActive = false;
+		armed = false;
+		confirmed = false;
+	});
+
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.reason !== "prompt") return;
+		if (armed) {
+			armed = false;
+			workflowActive = true;
+		}
+		if (!workflowActive) return;
 		confirmed = false;
 		const { name, def } = active();
 		const modelInfo =
@@ -237,7 +273,7 @@ export default function executorPlugin(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (ctx.agent.kind !== "main" || event.toolName !== "ask" || event.isError) return;
+		if (ctx.agent.kind !== "main" || !workflowActive || event.toolName !== "ask" || event.isError) return;
 		const content: unknown[] = Array.isArray(event.content) ? event.content : [];
 		let text = "";
 		for (const block of content) {
@@ -255,6 +291,15 @@ export default function executorPlugin(pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent.kind !== "main") return;
+		if (!workflowActive) {
+			if (event.toolName === "execute_task") {
+				return {
+					block: true,
+					reason: "execute_task 只在 /work 流程的阶段2可用；日常对话请直接用普通工具，或用 /work <需求> 启动两阶段流程。",
+				};
+			}
+			return;
+		}
 		if (!confirmed) {
 			if (GATED_TOOLS[event.toolName] !== true) return;
 			return {
